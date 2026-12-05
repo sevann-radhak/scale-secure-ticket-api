@@ -86,7 +86,8 @@ public sealed class Ac08StatusTests
     [Fact]
     public async Task Concurrent_same_step_yields_one_success_and_one_conflict()
     {
-        using var factory = new ApiFactory();
+        var gate = new CreateGate();
+        using var factory = new ApiFactory { StatusAdvanceGate = gate };
         factory.Classifier.Return(TicketQueue.General);
         using var client = factory.CreateApiClient();
         var created = await HttpSupport.CreateTicket(client, Samples.CustomerA, "key-race");
@@ -108,6 +109,7 @@ public sealed class Ac08StatusTests
         Assert.Equal(TicketStatus.InProgress, stored.Status);
         Assert.Equal(winner.UpdatedAt, stored.UpdatedAt);
         Assert.True(stored.UpdatedAt >= before);
+        Assert.Equal(2, gate.Entries);
     }
 
     private static async Task AssertConflictLeavesStatus(string current, string target, string expectedJson)

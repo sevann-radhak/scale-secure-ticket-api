@@ -296,6 +296,64 @@ public sealed class Ac11ValidationTests
         Assert.Equal(0, factory.Classifier.CallCount);
     }
 
+    [Theory]
+    [InlineData(3)]
+    [InlineData(101)]
+    public async Task Whitespace_only_customer_id_is_unauthorized(int length)
+    {
+        var customerId = new string(' ', length);
+        Assert.True(string.IsNullOrWhiteSpace(customerId));
+        using var factory = new ApiFactory();
+        using var client = factory.CreateApiClient();
+
+        var result = await HttpSupport.Send(
+            client,
+            HttpSupport.ListTickets(Samples.RoleCustomer, customerId));
+
+        result.RequireError(HttpStatusCode.Unauthorized, "unauthorized");
+        HttpSupport.AssertEmpty(factory);
+        Assert.Equal(0, factory.Classifier.CallCount);
+    }
+
+    [Fact]
+    public async Task Json_charset_other_than_utf8_is_unsupported()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateApiClient();
+        var content = new ByteArrayContent(
+            Encoding.UTF8.GetBytes("{\"subject\":\"Card charged twice\",\"description\":\"The second charge posted today.\"}"));
+        content.Headers.ContentType = MediaTypeHeaderValue.Parse("application/json; charset=iso-8859-1");
+        var request = HttpSupport.PostTickets(Samples.RoleCustomer, Samples.CustomerA, "key-charset", content);
+
+        var result = await HttpSupport.Send(client, request);
+
+        result.RequireError(HttpStatusCode.UnsupportedMediaType, "unsupported_media_type");
+        HttpSupport.AssertEmpty(factory);
+        Assert.Equal(0, factory.Classifier.CallCount);
+    }
+
+    [Fact]
+    public async Task Post_body_of_exactly_65536_bytes_is_not_too_large()
+    {
+        using var factory = new ApiFactory();
+        factory.Classifier.Return(TicketQueue.General);
+        using var client = factory.CreateApiClient();
+        var core = Encoding.UTF8.GetBytes(
+            "{\"subject\":\"Card charged twice\",\"description\":\"The second charge posted today.\"}");
+        var body = new byte[65536];
+        core.CopyTo(body, 0);
+        body.AsSpan(core.Length).Fill((byte)' ');
+        var content = new ByteArrayContent(body);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        var request = HttpSupport.PostTickets(Samples.RoleCustomer, Samples.CustomerA, "key-exact", content);
+
+        var result = await HttpSupport.Send(client, request);
+
+        Assert.NotEqual(HttpStatusCode.RequestEntityTooLarge, result.Status);
+        Assert.Equal(HttpStatusCode.Created, result.Status);
+        Assert.Equal(1, factory.Storage.List(null, null, null, 1, 20).TotalCount);
+    }
+
     [Fact]
     public async Task Post_body_over_65536_bytes_is_payload_too_large()
     {

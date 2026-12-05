@@ -166,6 +166,27 @@ public sealed class Ac02IdempotencyTests
         Assert.NotEqual(expired.Id, third.Id);
     }
 
+    [Fact]
+    public async Task Sweep_deletes_an_expired_row_instead_of_only_hiding_it()
+    {
+        using var factory = new ApiFactory();
+        factory.Classifier.Return(TicketQueue.General);
+        using var client = factory.CreateApiClient();
+        var created = await HttpSupport.CreateTicket(client, Samples.CustomerA, "key-a");
+        var storedAt = factory.Clock.GetUtcNow();
+        Assert.NotNull(factory.Storage.FindIdempotency(Samples.CustomerA, "key-a", storedAt));
+
+        factory.Clock.Advance(TimeSpan.FromHours(24));
+        Assert.NotNull(factory.Storage.FindIdempotency(Samples.CustomerA, "key-a", storedAt));
+        Assert.Null(factory.Storage.FindIdempotency(Samples.CustomerA, "key-a", factory.Clock.GetUtcNow()));
+
+        await HttpSupport.CreateTicket(client, Samples.CustomerB, "key-b");
+
+        Assert.Null(factory.Storage.FindIdempotency(Samples.CustomerA, "key-a", storedAt));
+        Assert.NotNull(factory.Storage.Find(Guid.Parse(created.Id!)));
+        Assert.NotNull(factory.Storage.FindIdempotency(Samples.CustomerB, "key-b", factory.Clock.GetUtcNow()));
+    }
+
     private static async Task AssertExpiredReplay(TimeSpan age)
     {
         using var factory = new ApiFactory();

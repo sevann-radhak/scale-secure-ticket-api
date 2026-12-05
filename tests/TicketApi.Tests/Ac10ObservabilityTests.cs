@@ -115,6 +115,48 @@ public sealed class Ac10ObservabilityTests
     }
 
     [Fact]
+    public async Task Real_commit_failure_hides_its_message_from_the_log_and_body()
+    {
+        using var factory = new ApiFactory();
+        factory.Classifier.Return(TicketQueue.General);
+        factory.FailNextCommit();
+        using var client = factory.CreateApiClient();
+
+        var result = await HttpSupport.Send(
+            client,
+            HttpSupport.PostTickets(
+                Samples.RoleCustomer,
+                Samples.CustomerA,
+                "key-commit",
+                Samples.Subject,
+                Samples.Description));
+
+        var message = TicketCommitFailedException.DefaultMessage;
+        result.RequireError(HttpStatusCode.InternalServerError, "internal_error", message, Samples.Subject);
+        var entry = factory.Logs.RequireEvent("RequestFailed");
+        Assert.Equal(typeof(TicketCommitFailedException).FullName, entry.Property("exceptionType"));
+        Assert.DoesNotContain(message, entry.Property("stackTrace"), StringComparison.Ordinal);
+        Assert.DoesNotContain(message, factory.Logs.Dump(), StringComparison.Ordinal);
+        Assert.DoesNotContain(message, result.Body, StringComparison.Ordinal);
+        HttpSupport.AssertEmpty(factory);
+    }
+
+    [Fact]
+    public async Task Client_supplied_request_id_does_not_remove_per_request_uniqueness()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateApiClient();
+        var first = await HttpSupport.Send(client, HealthWithClientRequestId());
+        var second = await HttpSupport.Send(client, HealthWithClientRequestId());
+
+        Assert.Equal(HttpStatusCode.OK, first.Status);
+        Assert.Equal(HttpStatusCode.OK, second.Status);
+        Assert.False(string.IsNullOrWhiteSpace(first.RequestId));
+        Assert.False(string.IsNullOrWhiteSpace(second.RequestId));
+        Assert.NotEqual(first.RequestId, second.RequestId);
+    }
+
+    [Fact]
     public async Task Health_without_auth_returns_only_healthy_and_no_sentinels()
     {
         using var factory = new ApiFactory();
@@ -139,6 +181,13 @@ public sealed class Ac10ObservabilityTests
         Assert.Equal(before, factory.Logs.Entries.Count);
         Assert.DoesNotContain(factory.Logs.Entries, entry => entry.IsNamed("TicketCreateCompleted"));
         Assert.Empty(factory.Metrics.Samples());
+    }
+
+    private static HttpRequestMessage HealthWithClientRequestId()
+    {
+        var request = HttpSupport.Request(HttpMethod.Get, "/health", null, null, null, null);
+        request.Headers.TryAddWithoutValidation("X-Request-Id", "client-supplied-id");
+        return request;
     }
 
     private static HttpRequestMessage SentinelCreate() =>

@@ -28,6 +28,8 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
 
     public CreateGate Gate { get; }
 
+    public CreateGate? StatusAdvanceGate { get; init; }
+
     public ITicketStore Storage => Services.GetRequiredService<ITicketStore>();
 
     public InMemoryTicketStore Store
@@ -77,9 +79,12 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
             {
                 var inner = provider.GetRequiredService<InMemoryTicketStore>();
                 _store = inner;
-                return _commitExceptionMessage is null
+                ITicketStore store = _commitExceptionMessage is null
                     ? inner
                     : new ThrowingTicketStore(inner, _commitExceptionMessage);
+                return StatusAdvanceGate is null
+                    ? store
+                    : new OverlappingStatusStore(store, StatusAdvanceGate);
             });
 
             services.RemoveAll<ITicketService>();
@@ -154,6 +159,29 @@ internal sealed class ObservingTicketService(ITicketService inner, CreateGate ga
 
     public StatusResult ChangeStatus(Guid id, TicketStatus target, Caller caller) =>
         inner.ChangeStatus(id, target, caller);
+}
+
+internal sealed class OverlappingStatusStore(ITicketStore inner, CreateGate gate) : ITicketStore
+{
+    public void SweepExpired(DateTimeOffset now) => inner.SweepExpired(now);
+
+    public Ticket? Find(Guid id) => inner.Find(id);
+
+    public ListPage List(string? customerId, TicketQueue? queue, TicketStatus? status, int page, int pageSize) =>
+        inner.List(customerId, queue, status, page, pageSize);
+
+    public IdempotencyHit? FindIdempotency(string customerId, string key, DateTimeOffset now) =>
+        inner.FindIdempotency(customerId, key, now);
+
+    public void CommitCreate(Ticket ticket, IdempotencyEntry idempotency) =>
+        inner.CommitCreate(ticket, idempotency);
+
+    public bool TryAdvanceStatus(Guid id, TicketStatus expected, TicketStatus next, DateTimeOffset updatedAt)
+    {
+        gate.Enter();
+        gate.WhenTwoEntered().GetAwaiter().GetResult();
+        return inner.TryAdvanceStatus(id, expected, next, updatedAt);
+    }
 }
 
 internal sealed class ThrowingTicketStore(InMemoryTicketStore inner, string message) : ITicketStore
