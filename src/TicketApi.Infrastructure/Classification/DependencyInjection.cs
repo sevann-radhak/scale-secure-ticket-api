@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using TicketApi.Domain.Contracts;
 
 namespace TicketApi.Infrastructure.Classification;
@@ -12,7 +13,11 @@ public static class TicketClassificationServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
-        services.Configure<ClassificationOptions>(configuration.GetSection(ClassificationOptions.SectionName));
+
+        services.AddSingleton<IValidateOptions<ClassificationOptions>, ClassificationOptionsValidator>();
+        services.AddOptions<ClassificationOptions>()
+            .Bind(configuration.GetSection(ClassificationOptions.SectionName))
+            .ValidateOnStart();
         services.AddSingleton<ITicketClassifier, SimulatedTicketClassifier>();
         return services;
     }

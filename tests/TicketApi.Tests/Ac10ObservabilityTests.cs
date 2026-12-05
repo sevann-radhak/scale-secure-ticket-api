@@ -1,0 +1,153 @@
+namespace TicketApi.Tests;
+
+public sealed class Ac10ObservabilityTests
+{
+    [Fact]
+    public async Task Successful_create_logs_the_request_id_and_one_assigned_sample_without_sentinels()
+    {
+        using var factory = new ApiFactory();
+        factory.Classifier.Return(TicketQueue.Payments);
+        using var client = factory.CreateApiClient();
+
+        var result = await HttpSupport.Send(client, SentinelCreate());
+
+        Assert.Equal(HttpStatusCode.Created, result.Status);
+        var ticket = result.Ticket();
+        var entry = factory.Logs.RequireEvent("TicketCreateCompleted");
+        Assert.Equal(result.RequestId, entry.Property("requestId"));
+        Assert.Equal(ticket.Id, entry.Property("ticketId"));
+        Assert.Equal(ticket.Queue, entry.Property("queue"));
+        Assert.Equal("assigned", entry.Property("classificationResult"));
+        Assert.True(entry.Number("classificationLatencyMs") >= 0);
+        Assert.Equal(201, entry.Number("httpStatus"));
+        Assert.True(entry.Number("durationMs") >= 0);
+        Assert.Equal(Samples.RoleCustomer, entry.Property("role"));
+        factory.Metrics.AssertSingleResult("assigned");
+        HttpSupport.AssertLogsAndMetricsClean(factory, Sentinels.Request);
+    }
+
+    [Fact]
+    public async Task Validation_error_message_and_logs_do_not_contain_sentinels()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateApiClient();
+        var payload = HttpSupport.CreatePayload(
+            Sentinels.Subject,
+            Sentinels.Description,
+            categoryHint: Sentinels.Hint,
+            includeHint: true,
+            extraName: "unexpected",
+            extraValue: "nope");
+        var request = HttpSupport.PostTickets(
+            Samples.RoleCustomer,
+            Sentinels.Customer,
+            Sentinels.Key,
+            HttpSupport.JsonContent(payload));
+
+        var result = await HttpSupport.Send(client, request);
+
+        var error = result.RequireError(HttpStatusCode.BadRequest, "validation_error", Sentinels.Request);
+        Assert.DoesNotContain(Sentinels.Subject, error.Message ?? string.Empty, StringComparison.Ordinal);
+        var entry = factory.Logs.RequireEvent("RequestRejected");
+        Assert.Equal(result.RequestId, entry.Property("requestId"));
+        Assert.Equal(400, entry.Number("httpStatus"));
+        Assert.Equal("validation_error", entry.Property("errorCode"));
+        HttpSupport.AssertNoLeak(factory, result.Body, Sentinels.Request);
+    }
+
+    [Fact]
+    public async Task Get_and_list_events_do_not_contain_sentinels()
+    {
+        using var factory = new ApiFactory();
+        factory.Classifier.Return(TicketQueue.General);
+        using var client = factory.CreateApiClient();
+        var created = await HttpSupport.Send(client, SentinelCreate());
+        Assert.Equal(HttpStatusCode.Created, created.Status);
+        var ticket = created.Ticket();
+        var samplesAfterCreate = factory.Metrics.Samples().Count;
+
+        var fetched = await HttpSupport.Send(
+            client,
+            HttpSupport.GetTicket(ticket.Id!, Samples.RoleCustomer, Sentinels.Customer));
+        var listed = await HttpSupport.Send(
+            client,
+            HttpSupport.ListTickets(Samples.RoleAgent, null));
+
+        Assert.Equal(HttpStatusCode.OK, fetched.Status);
+        Assert.Equal(HttpStatusCode.OK, listed.Status);
+        var getEvent = factory.Logs.RequireEvent("TicketGetCompleted");
+        var listEvent = factory.Logs.RequireEvent("TicketListCompleted");
+        Assert.Equal(fetched.RequestId, getEvent.Property("requestId"));
+        Assert.Equal(ticket.Id, getEvent.Property("ticketId"));
+        Assert.Equal(200, getEvent.Number("httpStatus"));
+        Assert.Equal(listed.RequestId, listEvent.Property("requestId"));
+        Assert.Equal(200, listEvent.Number("httpStatus"));
+        Assert.Equal(1, listEvent.Number("resultCount"));
+        Assert.Equal(samplesAfterCreate, factory.Metrics.Samples().Count);
+        HttpSupport.AssertLogsAndMetricsClean(factory, Sentinels.Request);
+        foreach (var sentinel in Sentinels.Request)
+        {
+            Assert.DoesNotContain(sentinel, getEvent.Dump(), StringComparison.Ordinal);
+            Assert.DoesNotContain(sentinel, listEvent.Dump(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Store_failure_logs_exception_type_and_stack_without_the_exception_message()
+    {
+        using var factory = new ApiFactory(Sentinels.ExceptionMessage);
+        factory.Classifier.Return(TicketQueue.General);
+        using var client = factory.CreateApiClient();
+
+        var result = await HttpSupport.Send(client, SentinelCreate());
+
+        result.RequireError(HttpStatusCode.InternalServerError, "internal_error", Sentinels.Request.Append(Sentinels.ExceptionMessage).ToArray());
+        var entry = factory.Logs.RequireEvent("RequestFailed");
+        Assert.Equal(result.RequestId, entry.Property("requestId"));
+        Assert.Equal(500, entry.Number("httpStatus"));
+        Assert.Equal("internal_error", entry.Property("errorCode"));
+        Assert.Equal(typeof(InvalidOperationException).FullName, entry.Property("exceptionType"));
+        var stack = entry.Property("stackTrace");
+        Assert.False(string.IsNullOrWhiteSpace(stack));
+        Assert.DoesNotContain(Sentinels.ExceptionMessage, stack, StringComparison.Ordinal);
+        HttpSupport.AssertNoLeak(factory, result.Body, Sentinels.Request.Append(Sentinels.ExceptionMessage).ToArray());
+        HttpSupport.AssertEmpty(factory);
+    }
+
+    [Fact]
+    public async Task Health_without_auth_returns_only_healthy_and_no_sentinels()
+    {
+        using var factory = new ApiFactory();
+        using var client = factory.CreateApiClient();
+        var before = factory.Logs.Entries.Count;
+
+        var result = await HttpSupport.Send(
+            client,
+            HttpSupport.Request(HttpMethod.Get, "/health", null, null, null, null));
+
+        Assert.Equal(HttpStatusCode.OK, result.Status);
+        Assert.Equal("application/json", result.ContentType);
+        Assert.False(string.IsNullOrWhiteSpace(result.RequestId));
+        using var document = JsonDocument.Parse(result.Body);
+        var properties = document.RootElement.EnumerateObject().ToArray();
+        var only = Assert.Single(properties);
+        Assert.Equal("status", only.Name);
+        Assert.Equal("healthy", only.Value.GetString());
+        foreach (var sentinel in Sentinels.Request)
+            Assert.DoesNotContain(sentinel, result.Body, StringComparison.Ordinal);
+
+        Assert.Equal(before, factory.Logs.Entries.Count);
+        Assert.DoesNotContain(factory.Logs.Entries, entry => entry.IsNamed("TicketCreateCompleted"));
+        Assert.Empty(factory.Metrics.Samples());
+    }
+
+    private static HttpRequestMessage SentinelCreate() =>
+        HttpSupport.PostTickets(
+            Samples.RoleCustomer,
+            Sentinels.Customer,
+            Sentinels.Key,
+            Sentinels.Subject,
+            Sentinels.Description,
+            Sentinels.Hint,
+            includeHint: true);
+}
