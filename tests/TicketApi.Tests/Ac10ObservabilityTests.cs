@@ -154,6 +154,30 @@ public sealed class Ac10ObservabilityTests
         Assert.False(string.IsNullOrWhiteSpace(first.RequestId));
         Assert.False(string.IsNullOrWhiteSpace(second.RequestId));
         Assert.NotEqual(first.RequestId, second.RequestId);
+        Assert.NotEqual(ClientRequestId, first.RequestId);
+        Assert.NotEqual(ClientRequestId, second.RequestId);
+
+        var listed = await HttpSupport.Send(client, ListWithClientRequestId());
+        Assert.Equal(HttpStatusCode.OK, listed.Status);
+        Assert.NotEqual(ClientRequestId, listed.RequestId);
+        var entry = factory.Logs.RequireEvent("TicketListCompleted");
+        Assert.Equal(listed.RequestId, entry.Property("requestId"));
+        Assert.DoesNotContain(ClientRequestId, factory.Logs.Dump(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Classification:SimulatedLatencyMilliseconds", "-1")]
+    [InlineData("Classification:Mode", "Nope")]
+    [InlineData("Classification:Queue", "Nope")]
+    public void Invalid_classification_configuration_fails_startup(string key, string value)
+    {
+        using var factory = new ApiFactory
+        {
+            ConfigurationOverrides = new Dictionary<string, string?> { [key] = value }
+        };
+
+        var thrown = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+        Assert.Contains("Classification", ExceptionText(thrown), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -186,8 +210,42 @@ public sealed class Ac10ObservabilityTests
     private static HttpRequestMessage HealthWithClientRequestId()
     {
         var request = HttpSupport.Request(HttpMethod.Get, "/health", null, null, null, null);
-        request.Headers.TryAddWithoutValidation("X-Request-Id", "client-supplied-id");
+        request.Headers.TryAddWithoutValidation("X-Request-Id", ClientRequestId);
         return request;
+    }
+
+    private static HttpRequestMessage ListWithClientRequestId()
+    {
+        var request = HttpSupport.ListTickets(Samples.RoleAgent, null);
+        request.Headers.TryAddWithoutValidation("X-Request-Id", ClientRequestId);
+        return request;
+    }
+
+    private const string ClientRequestId = "client-supplied-id";
+
+    private static string ExceptionText(Exception exception)
+    {
+        var seen = new HashSet<Exception>();
+        var text = new StringBuilder();
+        Collect(exception, text, seen);
+        return text.ToString();
+    }
+
+    private static void Collect(Exception exception, StringBuilder text, HashSet<Exception> seen)
+    {
+        if (!seen.Add(exception))
+            return;
+
+        text.AppendLine(exception.ToString());
+        if (exception is AggregateException aggregate)
+        {
+            foreach (var inner in aggregate.InnerExceptions)
+                Collect(inner, text, seen);
+        }
+        else if (exception.InnerException is not null)
+        {
+            Collect(exception.InnerException, text, seen);
+        }
     }
 
     private static HttpRequestMessage SentinelCreate() =>

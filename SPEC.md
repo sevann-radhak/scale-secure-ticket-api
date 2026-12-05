@@ -55,6 +55,8 @@ These close gaps in the brief. They are normative. `User` means a decision state
 | Clock | User | `TimeProvider` supplies UTC instants and both the classification timeout and the request deadline. |
 | Classifier default | Assumption | With no test double and default configuration, create assigns `GENERAL` immediately. |
 | Content-Type | User | Defined here, not left to the host. `POST` and `PATCH` require media type `application/json`, optionally with `charset=utf-8`. Comparison is case-insensitive. Anything else, including a missing header, is `415`. |
+| Negative classification latency | User | `Classification:SimulatedLatencyMilliseconds` below `0` is invalid and must fail startup. A value greater than or equal to the internal timeout stays valid; the timeout wins. |
+| Request id | User | The server generates `X-Request-Id` for every response and ignores a client-supplied value. |
 
 ## 4. API contract
 
@@ -170,7 +172,7 @@ The body must not contain ticket text, ids, queue, or customer data.
 | 415 | `unsupported_media_type` | `POST` or `PATCH` without `application/json` |
 | 500 | `internal_error` | Store failure. No ticket and no idempotency row are left behind |
 
-Every response includes `X-Request-Id` (a new unique value per request) and `Content-Type: application/json` when there is a body. `401` / `403` / `404` / `409` / `413` / `415` / `500` bodies must not contain the ticket. Error messages are fixed phrases and must not interpolate request content or exception messages.
+Every response includes `X-Request-Id` and `Content-Type: application/json` when there is a body. The server generates a new unique `X-Request-Id` for each request and ignores any `X-Request-Id` sent by the client. `401` / `403` / `404` / `409` / `413` / `415` / `500` bodies must not contain the ticket. Error messages are fixed phrases and must not interpolate request content or exception messages.
 
 ### 4.7 Precedence by route
 
@@ -298,7 +300,7 @@ Default in-process simulator (configuration, not a remote service):
 | `Classification:Queue` | `GENERAL` | Used only by `ReturnQueue` when the call finishes in time |
 | `Classification:SimulatedLatencyMilliseconds` | `0` | Wait before `ReturnQueue` or `Fail`. `Hang` waits until the token fires |
 
-If configured latency is greater than or equal to the internal timeout, the timeout wins. Invalid configuration at startup must fail startup. Tests must be able to replace the port so they can return a queue, fail, hang until cancel, return an unrecognized value, record the arguments, and count calls.
+`Mode` must be `ReturnQueue`, `Fail`, or `Hang`. `Queue` must be `PAYMENTS`, `SHIPPING`, `ACCOUNT`, or `GENERAL`. `SimulatedLatencyMilliseconds` must be greater than or equal to `0`. Any other value is invalid configuration and must fail startup. If a valid latency is greater than or equal to the internal timeout, the timeout wins. Tests must be able to replace the port so they can return a queue, fail, hang until cancel, return an unrecognized value, record the arguments, and count calls.
 
 ### 8.2 Store failure
 

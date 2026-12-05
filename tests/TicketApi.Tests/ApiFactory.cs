@@ -30,6 +30,8 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
 
     public CreateGate? StatusAdvanceGate { get; init; }
 
+    public IReadOnlyDictionary<string, string?>? ConfigurationOverrides { get; init; }
+
     public ITicketStore Storage => Services.GetRequiredService<ITicketStore>();
 
     public InMemoryTicketStore Store
@@ -57,6 +59,11 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Production");
+        if (ConfigurationOverrides is not null)
+        {
+            foreach (var pair in ConfigurationOverrides)
+                builder.UseSetting(pair.Key, pair.Value);
+        }
         builder.ConfigureLogging(logging =>
         {
             logging.ClearProviders();
